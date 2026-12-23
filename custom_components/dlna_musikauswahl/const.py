@@ -59,6 +59,6 @@ RANDOM_DEFAULT_COUNT: Final = 100
 
 FRONTEND_URL: Final = "/dlna_musikauswahl"
 CARDS: Final = ("linn-playlist-card.js", "linn-library-card.js", "linn-player-card.js")
-CARD_VERSION: Final = "0.9.0"
+CARD_VERSION: Final = "0.10.0"
 ATTR_MODE: Final = "mode"
 ATTR_PLAY: Final = "play"

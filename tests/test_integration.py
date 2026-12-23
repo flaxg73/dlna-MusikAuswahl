@@ -578,9 +578,9 @@ async def test_radio(hass: HomeAssistant, fake: FakeUpnp, hass_ws_client) -> Non
 
     root = (await ws("browse", source="radio"))["result"]
     assert root["title"] == "Radio" and root["root"]
-    assert [c["title"] for c in root["children"]] == ["Lokales Radio", "Musik"]
+    assert [c["title"] for c in root["children"]] == ["Meine Sender", "Lokales Radio", "Musik"]
 
-    local = (await ws("browse", media_content_id=root["children"][0]["id"]))["result"]
+    local = (await ws("browse", media_content_id=root["children"][1]["id"]))["result"]
     assert local["title"] == "Lokales Radio"
     station = local["children"][0]
     assert station["title"] == "Radio Eins" and station["kind"] == "radio"
@@ -706,7 +706,8 @@ async def test_tunein_favourites(
     favourites = root["children"][0]
     assert favourites["title"] == "Meine TuneIn-Favoriten"
     assert favourites["subtitle"] == username
-    assert root["children"][1]["title"] == "Lokales Radio"
+    assert root["children"][1]["title"] == "Meine Sender"
+    assert root["children"][2]["title"] == "Lokales Radio"
     assert all("Linn" not in c["title"] for c in root["children"])
     page = (await ws("browse", media_content_id=favourites["id"]))["result"]
     assert page["title"] == "Meine TuneIn-Favoriten"
@@ -938,3 +939,85 @@ async def test_random_playlist(
     )
     assert len(fake.playlist) == 20
     assert len({u for _, u, _ in fake.playlist}) == 20
+
+
+
+async def test_my_stations(hass: HomeAssistant, fake: FakeUpnp, hass_ws_client) -> None:
+    """Own station list: import from TuneIn, add, edit, move, delete, play."""
+    await _setup(hass, fake, options={"tunein_username": "flo"})
+    ws = await _ws_client(hass, hass_ws_client)
+
+    async def my(action="list", **data):
+        result = await ws("my_stations", action=action, **data)
+        assert result["success"], result
+        return result["result"]
+
+    assert (await my())["stations"] == []
+    # import the TuneIn favourites with resolved stream addresses
+    result = await my("import")
+    assert result["import"] == {"added": 1, "skipped": 0, "failed": 0}
+    station = result["stations"][0]
+    assert station["title"] == "Radio Eins" and station["guide_id"] == "s1001"
+    assert station["url"] == "http://streams.example/s1001.mp3" and not station["volatile"]
+    assert (await my("import"))["import"] == {"added": 0, "skipped": 1, "failed": 0}
+
+    # own station by URL, and a TuneIn station from the directory
+    result = await my("add", name="Mein Stream", url="http://my.example/live.flac")
+    own = result["station_id"]
+    local = (await ws("browse", media_content_id="dlnamusik-radio://b/c%3Dlocal"))["result"]
+    jazz = next(c for c in local["children"] if c["title"] == "Jazz FM")
+    result = await my("add", from_id=jazz["id"])
+    assert [s["title"] for s in result["stations"]] == ["Radio Eins", "Mein Stream", "Jazz FM"]
+    assert result["stations"][2]["url"] == "http://streams.example/jazz.aac"
+    bad = await ws("my_stations", action="add", name="x", url="ftp://nope")
+    assert not bad["success"]
+
+    result = await my("update", station_id=own, name="Mein FLAC-Stream", logo="https://l.example/x.png")
+    assert result["stations"][1]["title"] == "Mein FLAC-Stream"
+    assert result["stations"][1]["image"] == "https://l.example/x.png"
+    result = await my("move", station_id=own, position=1)
+    assert [s["title"] for s in result["stations"]][0] == "Mein FLAC-Stream"
+
+    # radio tab: "Meine Sender" folder, play a station on the radio source
+    root = (await ws("browse", source="radio"))["result"]
+    folder = next(c for c in root["children"] if c["title"] == "Meine Sender")
+    assert folder["subtitle"] == "3 Sender"
+    page = (await ws("browse", media_content_id=folder["id"]))["result"]
+    assert page["manage"] == "my_stations" and len(page["children"]) == 3
+    requests = len(fake.tunein_requests)
+    played = await ws("load", media_content_id=page["children"][0]["id"])
+    assert played["success"] and fake.radio_channel[0] == "http://my.example/live.flac"
+    assert "<dc:title>Mein FLAC-Stream</dc:title>" in fake.radio_channel[1]
+    assert len(fake.tunein_requests) == requests  # no TuneIn request needed
+
+    # the player card shows "Meine Sender" once the list is not empty
+    favs = (await ws("radio_favorites", limit=2))["result"]
+    assert favs["source"] == "mine" and len(favs["items"]) == 2
+    favs = (await ws("radio_favorites", source="tunein"))["result"]
+    assert [i["title"] for i in favs["items"]] == ["Radio Eins"]
+
+    result = await my("delete", station_id=own)
+    assert len(result["stations"]) == 2
+    version = hass.states.get(ENTITY).attributes["my_stations_version"]
+    assert version >= 6  # import, 2x add, update, move, delete
+
+
+async def test_my_station_volatile_url(hass: HomeAssistant, fake: FakeUpnp, hass_ws_client) -> None:
+    """Short-lived stream addresses are refreshed via TuneIn when played."""
+    from custom_components.dlna_musikauswahl.stations import is_volatile
+
+    assert is_volatile("http://x.example/s?listenerid=1&aw_0_1st.playerid=tunein")
+    assert is_volatile("https://stream.tunein.com/abc")
+    assert is_volatile("http://x.example/live?token=abc")
+    assert not is_volatile("http://streams.example/s1001.mp3")
+
+    entry = await _setup(hass, fake, options={"tunein_username": "flo"})
+    stations = entry.runtime_data.stations
+    station = await stations.async_add(
+        "Radio Eins", "http://old.example/s?listenerid=42", None, "s1001"
+    )
+    ws = await _ws_client(hass, hass_ws_client)
+    result = await ws("load", media_content_id=f"dlnamusik-radio://m/{station['id']}")
+    assert result["success"], result
+    assert fake.radio_channel[0] == "http://streams.example/s1001.mp3"
+    assert stations.get(station["id"])["url"] == "http://streams.example/s1001.mp3"

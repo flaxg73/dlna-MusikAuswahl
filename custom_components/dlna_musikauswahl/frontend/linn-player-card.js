@@ -15,7 +15,7 @@
 
 (() => {
 const DOMAIN = "dlna_musikauswahl";
-const CARD_VERSION = "0.8.0";
+const CARD_VERSION = "0.10.0";
 const FAVORITES_REFRESH = 10 * 60 * 1000;
 const MEDIUM = 480; // px width of the player area: controls side by side
 const ROOMY = 640; // bigger cover and buttons
@@ -35,6 +35,7 @@ const STRINGS = {
     playPause: "Wiedergabe/Pause",
     next: "Weiter",
     radio: "Radio-Favoriten",
+    myStations: "Meine Sender",
     radioHint: "TuneIn-Benutzername in den Optionen der Integration eintragen, dann erscheinen hier deine Favoriten.",
     radioFailed: "TuneIn-Favoriten konnten nicht geladen werden.",
     library: "Musik auswählen",
@@ -63,6 +64,7 @@ const STRINGS = {
     playPause: "Play/Pause",
     next: "Next",
     radio: "Radio favourites",
+    myStations: "My stations",
     radioHint: "Enter your TuneIn username in the integration options to see your favourites here.",
     radioFailed: "Could not load the TuneIn favourites.",
     library: "Choose music",
@@ -107,6 +109,19 @@ class LinnPlayerCard extends HTMLElement {
       schema: [
         { name: "entity", required: true, selector: { entity: { domain: "media_player", integration: DOMAIN } } },
         { name: "radio_count", selector: { number: { min: 0, max: 24, mode: "box" } } },
+        {
+          name: "radio_source",
+          selector: {
+            select: {
+              mode: "dropdown",
+              options: [
+                { value: "auto", label: "Automatisch (Meine Sender, sonst TuneIn) / auto" },
+                { value: "mine", label: "Meine Sender / my stations" },
+                { value: "tunein", label: "TuneIn-Favoriten / TuneIn favourites" },
+              ],
+            },
+          },
+        },
         { name: "show_library_button", selector: { boolean: {} } },
         { name: "show_playlist", selector: { boolean: {} } },
         { name: "playlist_height", selector: { text: {} } },
@@ -169,6 +184,12 @@ class LinnPlayerCard extends HTMLElement {
     this._update();
     if (this._np) this._updateNowPlaying();
     const count = Number(this._config.radio_count) || 0;
+    const stationsVersion = this._stateObj?.attributes?.my_stations_version;
+    if (stationsVersion !== this._stationsVersion) {
+      // "Meine Sender" was edited: reload the tiles now
+      if (this._stationsVersion !== undefined) this._favoritesAt = 0;
+      this._stationsVersion = stationsVersion;
+    }
     if (count > 0 && Date.now() - this._favoritesAt > FAVORITES_REFRESH) {
       this._favoritesAt = Date.now();
       this._fetchFavorites();
@@ -229,7 +250,7 @@ class LinnPlayerCard extends HTMLElement {
               </div>
             </div>
             <div class="section radio">
-              <div class="section-head"><ha-icon icon="mdi:radio"></ha-icon><span>${esc(t.radio)}</span></div>
+              <div class="section-head"><ha-icon icon="mdi:radio"></ha-icon><span class="radio-title">${esc(t.radio)}</span></div>
               <div class="stations"></div>
             </div>
             <button class="library" data-action="library">
@@ -429,8 +450,11 @@ class LinnPlayerCard extends HTMLElement {
         type: `${DOMAIN}/radio_favorites`,
         entity_id: this._config.entity,
         limit: Number(this._config.radio_count) || 8,
+        source: this._config.radio_source || "auto",
       });
       this._favorites = result.items || [];
+      const title = this.shadowRoot.querySelector(".radio-title");
+      if (title) title.textContent = result.source === "mine" ? this._t.myStations : this._t.radio;
       this._favoritesState = !result.configured ? "hint" : result.message ? "failed" : null;
     } catch (err) {
       this._favorites = [];

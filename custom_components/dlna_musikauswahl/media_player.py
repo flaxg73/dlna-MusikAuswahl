@@ -73,6 +73,7 @@ from .didl import (
 from .dms import MediaServer
 from .openhome import OpenHomeRenderer, PlaylistTrack
 from .playlist import PlaylistCache, QueueEntry
+from .stations import is_volatile
 from .tunein import RadioEntry, TuneInClient, TuneInError
 from .upnp import CONNECT_ERRORS
 
@@ -278,6 +279,7 @@ class LinnPlaylistPlayer(MediaPlayerEntity):
         self._qobuz_udn = data.qobuz_udn
         self._tunein_username = data.tunein_username
         self._saved = data.saved
+        self._stations = data.stations
         self._favorites_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._tunein: TuneInClient | None = None
         device = data.renderer.device
@@ -472,6 +474,7 @@ class LinnPlaylistPlayer(MediaPlayerEntity):
             "playlist_version": self._queue.version,
             "playlist_position": index + 1 if index is not None else None,
             "current_track_id": self._current_id or None,
+            "my_stations_version": self._stations.version if self._stations else 0,
             **self._stream_attributes(),
         }
 
@@ -1240,6 +1243,15 @@ class LinnPlaylistPlayer(MediaPlayerEntity):
             "can_play": False,
             "next_start": None,
         }
+        if kind == "my":
+            stations = self._my_station_items()
+            return {
+                **page,
+                "title": "Meine Sender",
+                "children": stations,
+                "total": len(stations),
+                "manage": "my_stations",
+            }
         try:
             radio_page = await self._tunein_client().browse(value if kind == "b" else None)
         except TuneInError as err:
@@ -1256,6 +1268,18 @@ class LinnPlaylistPlayer(MediaPlayerEntity):
             raise HomeAssistantError(str(err)) from err
         children = [self._radio_item(e) for e in radio_page.entries]
         root = kind != "b"
+        if root and self._stations is not None:
+            children.insert(
+                0,
+                {
+                    "id": self._radio_id("my", "stations"),
+                    "title": "Meine Sender",
+                    "subtitle": f"{len(self._stations)} Sender" if len(self._stations) else None,
+                    "kind": "playlist",
+                    "container": True,
+                    "image": None,
+                },
+            )
         if root and self._tunein_username:
             children.insert(
                 0,
@@ -1288,7 +1312,17 @@ class LinnPlaylistPlayer(MediaPlayerEntity):
         kind, value, params = self._parse_radio_id(content_id)
         try:
             renderer = await self._async_renderer()
-            if kind == "s":
+            if kind == "m":
+                station = self._stations.get(value) if self._stations else None
+                if station is None:
+                    raise ServiceValidationError(f"Station {value} is not in 'Meine Sender'")
+                url = await self._async_station_url(station)
+                metadata = radio_metadata(station["id"], station["name"], station.get("logo"), url)
+                if renderer.has_radio:
+                    await renderer.play_radio(url, metadata)
+                else:
+                    await renderer.load_tracks([PlaylistTrack(url, metadata)], mode)
+            elif kind == "s":
                 client = self._tunein_client()
                 url = await client.resolve(value)
                 name, logo = params.get("name"), params.get("logo")
@@ -1373,8 +1407,14 @@ class LinnPlaylistPlayer(MediaPlayerEntity):
             raise ServiceValidationError(f"No saved playlist named {name!r}")
 
     # -------------------------------------------------------- radio favourites
-    async def async_radio_favorites(self, limit: int) -> dict[str, Any]:
-        """The first TuneIn favourites, cached for a few minutes."""
+    async def async_radio_favorites(self, limit: int, source: str = "auto") -> dict[str, Any]:
+        """Stations for the player card: "Meine Sender" or the TuneIn favourites."""
+        if source == "mine" or (source == "auto" and self._stations and len(self._stations)):
+            return {
+                "configured": True,
+                "source": "mine",
+                "items": self._my_station_items()[:limit],
+            }
         if not self._tunein_username:
             return {"configured": False, "items": []}
         now = time.monotonic()
@@ -1430,3 +1470,127 @@ class LinnPlaylistPlayer(MediaPlayerEntity):
             raise HomeAssistantError(f"Loading the playlist failed: {err}") from err
         self.async_schedule_update_ha_state(True)
         return loaded
+
+    # ------------------------------------------------------------ my stations
+    def _my_station_items(self) -> list[dict[str, Any]]:
+        if self._stations is None:
+            return []
+        items = []
+        for st in self._stations.all():
+            host = urlparse(st["url"]).hostname or ""
+            items.append(
+                {
+                    "id": self._radio_id("m", st["id"]),
+                    "station_id": st["id"],
+                    "title": st["name"],
+                    "subtitle": host,
+                    "kind": "radio",
+                    "container": False,
+                    "image": self._art_url(st.get("logo")) or st.get("logo"),
+                    "logo": st.get("logo"),
+                    "url": st["url"],
+                    "guide_id": st.get("guide_id"),
+                    "volatile": is_volatile(st["url"]),
+                }
+            )
+        return items
+
+    async def _async_station_url(self, station: dict[str, Any]) -> str:
+        """Stored stream address; short-lived ones are refreshed via TuneIn."""
+        url = station["url"]
+        if station.get("guide_id") and is_volatile(url):
+            try:
+                fresh = await self._tunein_client().resolve(station["guide_id"])
+            except TuneInError as err:
+                _LOGGER.debug("Refreshing %s via TuneIn failed: %s", station["name"], err)
+            else:
+                if fresh and fresh != url and self._stations is not None:
+                    await self._stations.async_set_url(station["id"], fresh)
+                return fresh or url
+        return url
+
+    async def _async_import_tunein_favorites(self) -> dict[str, int]:
+        """Copy the TuneIn favourites (with resolved stream addresses)."""
+        if not self._tunein_username:
+            raise ServiceValidationError("No TuneIn username configured in the options")
+        client = self._tunein_client()
+        try:
+            page = await client.browse(
+                urlencode({"c": "presets", "username": self._tunein_username})
+            )
+        except TuneInError as err:
+            raise HomeAssistantError(f"TuneIn favourites not available: {err}") from err
+        added = skipped = failed = 0
+        for entry in page.entries:
+            if entry.kind != "audio" or not entry.guide_id:
+                continue
+            if self._stations.has_guide_id(entry.guide_id):
+                skipped += 1
+                continue
+            try:
+                url = await client.resolve(entry.guide_id)
+            except TuneInError as err:
+                _LOGGER.warning("No stream address for %s: %s", entry.title, err)
+                failed += 1
+                continue
+            if self._stations.has_url(url):
+                skipped += 1
+                continue
+            await self._stations.async_add(
+                entry.title, url, entry.image, entry.guide_id, save=False
+            )
+            added += 1
+        if added:
+            await self._stations.async_save()
+        return {"added": added, "skipped": skipped, "failed": failed}
+
+    async def async_my_stations(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """Websocket: list and edit "Meine Sender"."""
+        if self._stations is None:
+            raise HomeAssistantError("Station list not available")
+        action = msg.get("action", "list")
+        result: dict[str, Any] = {}
+        if action == "add":
+            if from_id := msg.get("from_id"):
+                kind, guide_id, params = self._parse_radio_id(from_id)
+                if kind != "s":
+                    raise ServiceValidationError("Only TuneIn stations can be added")
+                if self._stations.has_guide_id(guide_id):
+                    raise ServiceValidationError("The station is already in 'Meine Sender'")
+                try:
+                    url = await self._tunein_client().resolve(guide_id)
+                except TuneInError as err:
+                    raise HomeAssistantError(str(err)) from err
+                station = await self._stations.async_add(
+                    params.get("name") or guide_id, url, params.get("logo"), guide_id
+                )
+            else:
+                url = (msg.get("url") or "").strip()
+                if not url.startswith(("http://", "https://")):
+                    raise ServiceValidationError("Please enter an http(s) stream address")
+                station = await self._stations.async_add(
+                    msg.get("name") or url, url, msg.get("logo")
+                )
+            result["station_id"] = station["id"]
+        elif action == "update":
+            url = msg.get("url")
+            if url is not None and not url.strip().startswith(("http://", "https://")):
+                raise ServiceValidationError("Please enter an http(s) stream address")
+            if not await self._stations.async_update(
+                msg.get("station_id", ""), name=msg.get("name"), url=url, logo=msg.get("logo")
+            ):
+                raise ServiceValidationError("Unknown station")
+        elif action == "delete":
+            if not await self._stations.async_delete(msg.get("station_id", "")):
+                raise ServiceValidationError("Unknown station")
+        elif action == "move":
+            if not await self._stations.async_move(
+                msg.get("station_id", ""), msg.get("position", 1)
+            ):
+                raise ServiceValidationError("Unknown station")
+        elif action == "import":
+            result["import"] = await self._async_import_tunein_favorites()
+        if self._favorites_cache is not None:
+            self._favorites_cache = None
+        self.async_write_ha_state()  # player cards reload "Meine Sender"
+        return {**result, "stations": self._my_station_items()}
