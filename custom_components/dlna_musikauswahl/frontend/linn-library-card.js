@@ -12,7 +12,7 @@
 
 (() => {
 const DOMAIN = "dlna_musikauswahl";
-const CARD_VERSION = "0.9.0";
+const CARD_VERSION = "0.10.0";
 
 const STRINGS = {
   de: {
@@ -45,6 +45,28 @@ const STRINGS = {
     noEntity: "Bitte eine Linn-Player-Entität auswählen",
     error: "Fehler",
     close: "Schließen",
+    my: {
+      add: "Sender hinzufügen",
+      import: "Aus TuneIn importieren",
+      export: "Als M3U exportieren",
+      edit: "Bearbeiten",
+      done: "Fertig",
+      name: "Name",
+      url: "Stream-Adresse (http…)",
+      logo: "Logo-Adresse (optional)",
+      save: "Speichern",
+      cancel: "Abbrechen",
+      empty: "Noch keine eigenen Sender. Importiere deine TuneIn-Favoriten oder füge einen Sender mit seiner Stream-Adresse hinzu.",
+      imported: (r) => `${r.added} Sender importiert` + (r.skipped ? `, ${r.skipped} schon vorhanden` : "") + (r.failed ? `, ${r.failed} ohne Stream-Adresse` : ""),
+      added: (n) => `★ „${n}“ zu Meine Sender hinzugefügt`,
+      addTo: "Zu Meine Sender hinzufügen",
+      deleteConfirm: (n) => `„${n}“ aus Meine Sender löschen?`,
+      volatile: "Adresse wird beim Abspielen über TuneIn erneuert",
+      up: "Nach oben",
+      down: "Nach unten",
+      remove: "Löschen",
+      change: "Ändern",
+    },
     random: "Zufalls-Playlist",
     randomFrom: (n) => `aus „${n}“`,
     randomHere: "Zufalls-Playlist hieraus",
@@ -99,6 +121,28 @@ const STRINGS = {
     noEntity: "Please select a Linn player entity",
     error: "Error",
     close: "Close",
+    my: {
+      add: "Add station",
+      import: "Import from TuneIn",
+      export: "Export as M3U",
+      edit: "Edit",
+      done: "Done",
+      name: "Name",
+      url: "Stream address (http…)",
+      logo: "Logo address (optional)",
+      save: "Save",
+      cancel: "Cancel",
+      empty: "No own stations yet. Import your TuneIn favourites or add a station by its stream address.",
+      imported: (r) => `${r.added} stations imported` + (r.skipped ? `, ${r.skipped} already there` : "") + (r.failed ? `, ${r.failed} without stream address` : ""),
+      added: (n) => `★ “${n}” added to my stations`,
+      addTo: "Add to my stations",
+      deleteConfirm: (n) => `Delete “${n}” from my stations?`,
+      volatile: "Address is renewed via TuneIn when played",
+      up: "Move up",
+      down: "Move down",
+      remove: "Delete",
+      change: "Edit",
+    },
     random: "Random playlist",
     randomFrom: (n) => `from “${n}”`,
     randomHere: "Random playlist from here",
@@ -699,6 +743,9 @@ class LinnLibraryCard extends HTMLElement {
     const t = this._t;
     const keepScroll = this.shadowRoot.querySelector(".scroll")?.scrollTop;
     const focused = this.shadowRoot.activeElement?.classList?.contains("search-input");
+    const activeField = this.shadowRoot.activeElement?.classList?.contains("my-in")
+      ? this.shadowRoot.activeElement.dataset.field
+      : null;
 
     let body;
     if (!this._config.entity) body = `<div class="message">${esc(t.noEntity)}</div>`;
@@ -712,6 +759,15 @@ class LinnLibraryCard extends HTMLElement {
     if (scroll) {
       scroll.style.maxHeight = this._config.max_height;
       scroll.scrollTop = scrollTo ?? keepScroll ?? 0;
+    }
+    const field = activeField || (this._focusMy ? "name" : null);
+    if (field) {
+      const el = this.shadowRoot.querySelector(`.my-in[data-field="${field}"]`);
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+      this._focusMy = false;
     }
     const input = this.shadowRoot.querySelector(".search-input");
     if (input && (focused || this._focusSearch)) {
@@ -779,6 +835,92 @@ class LinnLibraryCard extends HTMLElement {
       .join("")}</div>`;
   }
 
+  _renderMyStations() {
+    const t = this._t.my;
+    const items = this._items || [];
+    const form = this._myForm;
+    const toolbar = `<div class="my-toolbar">
+      <button class="pill primary" data-action="my-new" ${this._myBusy ? "disabled" : ""}><ha-icon icon="mdi:plus"></ha-icon>${esc(t.add)}</button>
+      <button class="text primary" data-action="my-import" ${this._myBusy ? "disabled" : ""}><ha-icon icon="mdi:download"></ha-icon>${esc(t.import)}</button>
+      <span class="spacer"></span>
+      ${this._myBusy ? `<ha-icon class="spin" icon="mdi:loading"></ha-icon>` : ""}
+      <button class="icon small" data-action="my-export" title="${esc(t.export)}" ${items.length ? "" : "disabled"}><ha-icon icon="mdi:file-export-outline"></ha-icon></button>
+      <button class="icon small ${this._myEditing ? "on" : ""}" data-action="my-edit" title="${esc(this._myEditing ? t.done : t.edit)}" ${items.length ? "" : "disabled"}><ha-icon icon="${this._myEditing ? "mdi:check" : "mdi:pencil"}"></ha-icon></button>
+    </div>`;
+    const formHtml = form
+      ? `<div class="my-form">
+          <input class="my-in" data-field="name" placeholder="${esc(t.name)}" value="${esc(form.name || "")}">
+          <input class="my-in" data-field="url" placeholder="${esc(t.url)}" value="${esc(form.url || "")}" inputmode="url">
+          <input class="my-in" data-field="logo" placeholder="${esc(t.logo)}" value="${esc(form.logo || "")}" inputmode="url">
+          <div class="my-form-actions">
+            <button class="text" data-action="my-cancel">${esc(t.cancel)}</button>
+            <button class="pill primary" data-action="my-save" ${this._myBusy ? "disabled" : ""}><ha-icon icon="mdi:content-save"></ha-icon>${esc(t.save)}</button>
+          </div>
+        </div>`
+      : "";
+    if (!items.length) {
+      return toolbar + formHtml + `<div class="message info"><ha-icon icon="mdi:radio"></ha-icon><div>${esc(t.empty)}</div></div>`;
+    }
+    const rows = items
+      .map((item, i) => {
+        const logo = item.image
+          ? `<div class="logo" style="background-image:url('${esc(item.image)}')"></div>`
+          : `<div class="logo placeholder"><ha-icon icon="mdi:radio"></ha-icon></div>`;
+        const sub = [item.subtitle, item.volatile && item.guide_id ? "↻ TuneIn" : ""].filter(Boolean).join(" · ");
+        const trail = this._myEditing
+          ? `<button class="icon small" data-action="my-change" data-sid="${esc(item.station_id)}" title="${esc(t.change)}"><ha-icon icon="mdi:pencil"></ha-icon></button>
+             <button class="icon small" data-action="my-move" data-sid="${esc(item.station_id)}" data-pos="${i}" title="${esc(t.up)}" ${i ? "" : "disabled"}><ha-icon icon="mdi:chevron-up"></ha-icon></button>
+             <button class="icon small" data-action="my-move" data-sid="${esc(item.station_id)}" data-pos="${i + 2}" title="${esc(t.down)}" ${i < items.length - 1 ? "" : "disabled"}><ha-icon icon="mdi:chevron-down"></ha-icon></button>
+             <button class="icon small danger" data-action="my-delete" data-sid="${esc(item.station_id)}" title="${esc(t.remove)}"><ha-icon icon="mdi:delete-outline"></ha-icon></button>`
+          : `<button class="icon small play" data-action="load" data-mode="play" data-id="${esc(item.id)}" title="${esc(this._t.play)}"><ha-icon icon="mdi:play-circle"></ha-icon></button>`;
+        const attrs = this._myEditing ? "" : ` data-station="${esc(item.id)}"`;
+        return `<div class="row station ${this._myEditing ? "editing" : ""}"${attrs}>${logo}
+          <div class="text"><div class="t">${esc(item.title)}</div><div class="s" title="${esc(item.volatile && item.guide_id ? t.volatile : item.url)}">${esc(sub)}</div></div>
+          ${trail}</div>`;
+      })
+      .join("");
+    return toolbar + formHtml + `<div class="list">${rows}</div>`;
+  }
+
+  _setMyStations(stations) {
+    this._items = stations;
+    this._cache.set(this._current.id ?? "", { page: this._page, items: stations, nextStart: null });
+  }
+
+  async _myCall(action, data = {}) {
+    this._myBusy = true;
+    this._render();
+    try {
+      const result = await this._ws("my_stations", { action, ...data });
+      if (this._page?.manage === "my_stations") this._setMyStations(result.stations);
+      // the radio root shows the number of stations: reload it next time
+      this._cache.delete(this._stack[0]?.id ?? "");
+      return result;
+    } catch (err) {
+      this._showToast(`${this._t.error}: ${err?.message || err}`, true);
+      return null;
+    } finally {
+      this._myBusy = false;
+      this._render();
+    }
+  }
+
+  _exportM3u() {
+    const lines = ["#EXTM3U"];
+    for (const item of this._items || []) {
+      const logo = item.logo ? ` tvg-logo="${String(item.logo).replace(/"/g, "")}"` : "";
+      lines.push(`#EXTINF:-1${logo},${String(item.title).replace(/[\r\n]/g, " ")}`, item.url);
+    }
+    const blob = new Blob([lines.join("\n") + "\n"], { type: "audio/x-mpegurl" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "meine-sender.m3u";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
   _renderRadio(items) {
     let section = null;
     const rows = items.map((item) => {
@@ -796,8 +938,10 @@ class LinnLibraryCard extends HTMLElement {
           <ha-icon class="chevron" icon="mdi:chevron-right"></ha-icon></div>`;
       }
       const sub = [item.subtitle, item.details].filter(Boolean).join(" · ");
+      const addable = String(item.id).startsWith(`${RADIO_SCHEME}s/`);
       return `${head}<div class="row station" data-station="${esc(item.id)}">${logo}
         <div class="text"><div class="t">${esc(item.title)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>
+        ${addable ? `<button class="icon small" data-action="station-add" data-id="${esc(item.id)}" title="${esc(this._t.my.addTo)}"><ha-icon icon="mdi:star-plus-outline"></ha-icon></button>` : ""}
         <button class="icon small play" data-action="load" data-mode="play" data-id="${esc(item.id)}" title="${esc(this._t.play)}"><ha-icon icon="mdi:play-circle"></ha-icon></button></div>`;
     });
     return `<div class="list">${rows.join("")}</div>`;
@@ -820,6 +964,9 @@ class LinnLibraryCard extends HTMLElement {
     }
     if (!this._searchOpen && this._page?.message === "tunein_no_presets") {
       return `<div class="message info"><ha-icon icon="mdi:star-outline"></ha-icon><div>${esc(t.noPresets)}</div></div>`;
+    }
+    if (!this._searchOpen && this._page?.manage === "my_stations") {
+      return this._renderMyStations();
     }
     if (!this._searchOpen && this._tab === "radio" && this._page) {
       return this._items.length ? this._renderRadio(this._items) : `<div class="message">${esc(t.empty)}</div>`;
@@ -1076,6 +1223,15 @@ class LinnLibraryCard extends HTMLElement {
         this._openMenu(id, ev.clientX, ev.clientY);
       })
     );
+    root.querySelectorAll(".my-in").forEach((el) => {
+      el.addEventListener("input", () => {
+        if (this._myForm) this._myForm[el.dataset.field] = el.value;
+      });
+      el.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") this._onAction("my-save", {});
+        if (ev.key === "Escape") this._onAction("my-cancel", {});
+      });
+    });
     const input = root.querySelector(".search-input");
     if (input) {
       input.addEventListener("keydown", (ev) => {
@@ -1136,6 +1292,53 @@ class LinnLibraryCard extends HTMLElement {
       case "menu": {
         const rect = btn.getBoundingClientRect();
         return this._openMenu(data.id, rect.right, rect.bottom);
+      }
+      case "station-add": {
+        const name = this._findItem(data.id)?.title || "";
+        return this._myCall("add", { from_id: data.id }).then((r) => r && this._showToast(this._t.my.added(name)));
+      }
+      case "my-new":
+        this._myForm = { mode: "add", name: "", url: "", logo: "" };
+        this._focusMy = true;
+        return this._render();
+      case "my-change": {
+        const item = (this._items || []).find((i) => i.station_id === data.sid);
+        if (!item) return;
+        this._myForm = { mode: "update", station_id: item.station_id, name: item.title, url: item.url, logo: item.logo || "" };
+        this._focusMy = true;
+        return this._render();
+      }
+      case "my-cancel":
+        this._myForm = null;
+        return this._render();
+      case "my-save": {
+        const form = this._myForm;
+        if (!form) return;
+        const payload = { name: form.name || "", url: form.url || "", logo: form.logo || null };
+        if (form.mode === "update") payload.station_id = form.station_id;
+        return this._myCall(form.mode === "update" ? "update" : "add", payload).then((r) => {
+          if (r) {
+            this._myForm = null;
+            this._render();
+          }
+        });
+      }
+      case "my-import":
+        return this._myCall("import").then((r) => r && this._showToast(this._t.my.imported(r.import)));
+      case "my-export":
+        return this._exportM3u();
+      case "my-edit":
+        this._myEditing = !this._myEditing;
+        this._myForm = null;
+        return this._render();
+      case "my-move":
+        return this._myCall("move", { station_id: data.sid, position: Number(data.pos) });
+      case "my-delete": {
+        const item = (this._items || []).find((i) => i.station_id === data.sid);
+        if (item && confirm(this._t.my.deleteConfirm(item.title))) {
+          return this._myCall("delete", { station_id: data.sid });
+        }
+        return;
       }
       case "random": {
         const page = this._page;
@@ -1266,6 +1469,18 @@ const STYLE = `
   .menu-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 16px; text-align: left; --mdc-icon-size: 20px; }
   .menu-item ha-icon { color: var(--secondary-text-color); }
   .menu-item:hover { background: rgba(127,127,127,0.12); }
+  .my-toolbar { display: flex; align-items: center; gap: 6px; padding: 10px 12px 6px; flex-wrap: wrap; }
+  .my-toolbar .text { display: inline-flex; align-items: center; gap: 6px; --mdc-icon-size: 20px; }
+  .my-toolbar .spacer { flex: 1; }
+  .icon.on { color: var(--primary-color); background: rgba(var(--rgb-primary-color, 3,169,244), 0.12); }
+  .danger { color: var(--error-color, #db4437) !important; }
+  .my-form { display: flex; flex-direction: column; gap: 8px; margin: 4px 12px 10px; padding: 12px; border-radius: 12px;
+             background: var(--secondary-background-color, rgba(127,127,127,0.08)); }
+  .my-in { height: 38px; border-radius: 10px; border: 1px solid var(--divider-color); padding: 0 12px; font: inherit;
+           color: var(--primary-text-color); background: var(--card-background-color, #fff); outline: none; }
+  .my-in:focus { border-color: var(--primary-color); }
+  .my-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .row.station.editing { cursor: default; }
   .random-panel { position: absolute; z-index: 5; top: 64px; left: 50%; transform: translateX(-50%);
                   width: min(380px, calc(100% - 24px)); padding: 12px 14px 14px; border-radius: 14px;
                   background: var(--card-background-color, #fff); box-shadow: 0 8px 30px rgba(0,0,0,0.35); }

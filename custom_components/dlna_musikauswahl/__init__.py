@@ -41,6 +41,7 @@ from .const import (
 from .dms import MediaServer
 from .openhome import OpenHomeError, OpenHomeRenderer
 from .saved import SavedPlaylists
+from .stations import MyStations
 from .upnp import CONNECT_ERRORS, async_connect
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket_api.async_register_command(hass, ws_saved_playlists)
     websocket_api.async_register_command(hass, ws_radio_favorites)
     websocket_api.async_register_command(hass, ws_random)
+    websocket_api.async_register_command(hass, ws_my_stations)
     await _async_register_card(hass)
     return True
 
@@ -185,6 +187,31 @@ async def ws_load(
 
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "dlna_musikauswahl/my_stations",
+        vol.Required("entity_id"): cv.entity_id,
+        vol.Optional("action", default="list"): vol.In(
+            ("list", "add", "update", "delete", "move", "import")
+        ),
+        vol.Optional("station_id"): str,
+        vol.Optional("from_id"): str,
+        vol.Optional("name"): str,
+        vol.Optional("url"): str,
+        vol.Optional("logo"): vol.Any(None, str),
+        vol.Optional("position"): vol.All(int, vol.Range(min=1)),
+    }
+)
+@websocket_api.async_response
+async def ws_my_stations(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """List and edit the own station list ("Meine Sender")."""
+    policy = POLICY_READ if msg["action"] == "list" else POLICY_CONTROL
+    if entity := _ws_entity(hass, connection, msg, policy):
+        await _ws_run(connection, msg["id"], entity.async_my_stations(msg))
+
+
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "dlna_musikauswahl/random",
         vol.Required("entity_id"): cv.entity_id,
         vol.Optional("media_content_id"): vol.Any(None, str),
@@ -228,6 +255,7 @@ async def ws_saved_playlists(
         vol.Required("type"): "dlna_musikauswahl/radio_favorites",
         vol.Required("entity_id"): cv.entity_id,
         vol.Optional("limit", default=12): vol.All(int, vol.Range(min=1, max=100)),
+        vol.Optional("source", default="auto"): vol.In(("auto", "mine", "tunein")),
     }
 )
 @websocket_api.async_response
@@ -236,7 +264,7 @@ async def ws_radio_favorites(
 ) -> None:
     """First TuneIn favourites (player card)."""
     if entity := _ws_entity(hass, connection, msg):
-        await _ws_run(connection, msg["id"], entity.async_radio_favorites(msg["limit"]))
+        await _ws_run(connection, msg["id"], entity.async_radio_favorites(msg["limit"], msg["source"]))
 
 
 @websocket_api.websocket_command(
@@ -276,6 +304,7 @@ class RuntimeData:
     qobuz_udn: str | None = None
     tunein_username: str | None = None
     saved: SavedPlaylists | None = None
+    stations: MyStations | None = None
 
 
 def qobuz_server_udn(option: str | None, servers: list[dict[str, str]]) -> str | None:
@@ -328,8 +357,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: MusikConfigEntry) -> boo
     }
     saved = SavedPlaylists(hass, entry.entry_id)
     await saved.async_load()
+    stations = MyStations(hass, entry.entry_id)
+    await stations.async_load()
     entry.runtime_data = RuntimeData(
         saved=saved,
+        stations=stations,
         renderer=renderer,
         servers=servers,
         max_tracks=int(entry.options.get(CONF_MAX_TRACKS, DEFAULT_MAX_TRACKS)),
@@ -351,6 +383,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete the saved playlists when the integration is removed."""
     await SavedPlaylists(hass, entry.entry_id).async_remove()
+    await MyStations(hass, entry.entry_id).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: MusikConfigEntry) -> bool:

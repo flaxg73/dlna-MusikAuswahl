@@ -89,7 +89,8 @@ Integration einfach mehrfach ein.
 ```yaml
 type: custom:linn-player-card
 entity: media_player.wohnzimmer
-radio_count: 8            # Anzahl TuneIn-Favoriten (0 = ausblenden)
+radio_count: 8            # Anzahl Senderkacheln (0 = ausblenden)
+radio_source: auto        # auto (Meine Sender, sonst TuneIn) | mine | tunein
 show_library_button: true # Button zur Vollbild-Musikauswahl
 show_playlist: true
 playlist_height: 360px
@@ -193,6 +194,24 @@ TuneIn-Benutzernamen ein. Ein Passwort ist nicht nötig. Im Radio-Bereich ersche
 „Meine TuneIn-Favoriten“. Den Benutzernamen findest du auf tunein.com unter *Profil /
 Einstellungen*. Hast du dich bei TuneIn nur über Google oder Apple angemeldet, lege dort zuerst
 einen Benutzernamen fest.
+
+**Meine Sender:** Ganz oben im Radio-Bereich steht deine eigene Senderliste. Sie liegt in Home
+Assistant (also auch im Backup) und funktioniert ohne TuneIn:
+- **Aus TuneIn importieren** übernimmt deine TuneIn-Favoriten mit Name, Logo und der aufgelösten
+  Stream-Adresse. Schon vorhandene Sender werden übersprungen.
+- **Sender hinzufügen:** Name, Stream-Adresse (`http…`) und optional ein Logo eintragen, z. B.
+  den FLAC- oder 320-kbit-Stream direkt vom Sender.
+- **☆** an jedem TuneIn-Sender übernimmt ihn in deine Liste.
+- ✎ öffnet den Bearbeiten-Modus: ändern, sortieren (▲▼) und löschen. Mit ⇪ exportierst du die
+  Liste als M3U-Datei.
+- Manche TuneIn-Adressen sind kurzlebig (Sitzungs-Kennungen, markiert mit „↻ TuneIn“). Für diese
+  holt die Integration beim Abspielen über TuneIn eine frische Adresse und nimmt die gespeicherte,
+  falls TuneIn nicht antwortet.
+- Die Player-Karte zeigt als Senderkacheln „Meine Sender“, sobald die Liste nicht leer ist, sonst
+  die TuneIn-Favoriten. Umstellbar mit `radio_source: auto | mine | tunein`.
+
+Die Stream-Adressen sind für deinen privaten Gebrauch gedacht. Bitte gib exportierte Listen nicht
+öffentlich weiter.
 
 Mit `sources: [server, radio]` blendest du einzelne Buttons aus.
 
